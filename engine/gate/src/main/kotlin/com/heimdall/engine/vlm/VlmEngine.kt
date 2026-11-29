@@ -6,6 +6,13 @@ import com.heimdall.model.RgbImage
 data class VlmRequest(
     val image: RgbImage,
     val prompt: String,
+    /**
+     * Text the assistant turn already contains when decoding starts ([PromptBuilder.JSON_PREFILL]).
+     *
+     * The runtime seeds its output with it, so the decoded text still begins with the opening of the
+     * JSON object rather than with whatever came after it.
+     */
+    val prefill: String = PromptBuilder.JSON_PREFILL,
 )
 
 /** Raw model output plus timing, before the schema gate. */

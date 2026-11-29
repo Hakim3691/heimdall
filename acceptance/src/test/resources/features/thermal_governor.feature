@@ -14,9 +14,9 @@ Feature: Thermal and power governance
 
     Examples:
       | status | tier     | interval | state   |
-      | 0      | NONE     | 10000    | running |
-      | 1      | LIGHT    | 15000    | running |
-      | 2      | MODERATE | 30000    | running |
+      | 0      | NONE     | 5000     | running |
+      | 1      | LIGHT    | 8000     | running |
+      | 2      | MODERATE | 10000    | running |
       | 3      | SEVERE   | paused   | paused  |
       | 4      | CRITICAL | paused   | paused  |
       | 5      | SHUTDOWN | paused   | paused  |
@@ -28,8 +28,8 @@ Feature: Thermal and power governance
   Scenario: A finished run consumes the duty budget
     Given the governor allows a run now
     When an inference run is consumed
-    Then the governor blocks the next run with 10000 milliseconds remaining
-    When 10 seconds pass
+    Then the governor blocks the next run with 5000 milliseconds remaining
+    When 5 seconds pass
     Then the governor permits a run
 
   Scenario: Cooling down lifts a pause immediately

@@ -4,7 +4,9 @@ package com.heimdall.model
  * Thermal duty-cycle tiers.
  *
  * Mirrors `PowerManager.THERMAL_STATUS_*` so the governor's policy is a pure function that can be
- * unit-tested without an Android device. Intervals come from TRD §9.
+ * unit-tested without an Android device. The intervals are TRD §9's, narrowed after field reports:
+ * a 30 s MODERATE duty made a working pipeline look dead, because a person testing the app sees at
+ * most one hint per half minute on a warm phone. Pausing on SEVERE and above is unchanged.
  */
 enum class ThermalTier(
     /** Minimum spacing between inference runs while this tier is active. */
@@ -12,9 +14,9 @@ enum class ThermalTier(
     /** When true, inference is suspended entirely until the device cools. */
     val paused: Boolean,
 ) {
-    NONE(dutyIntervalMs = 10_000L, paused = false),
-    LIGHT(dutyIntervalMs = 15_000L, paused = false),
-    MODERATE(dutyIntervalMs = 30_000L, paused = false),
+    NONE(dutyIntervalMs = 5_000L, paused = false),
+    LIGHT(dutyIntervalMs = 8_000L, paused = false),
+    MODERATE(dutyIntervalMs = 10_000L, paused = false),
     SEVERE(dutyIntervalMs = Long.MAX_VALUE, paused = true),
     CRITICAL(dutyIntervalMs = Long.MAX_VALUE, paused = true),
     SHUTDOWN(dutyIntervalMs = Long.MAX_VALUE, paused = true),
