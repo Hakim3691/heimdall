@@ -29,7 +29,7 @@ data class TriggerConfig(
     /** Consecutive-frame dHash Hamming distance at or below which the screen counts as static. */
     val frameHashMaxHammingDistance: Int = 2,
     /** After rendering a tooltip, suppress further inference for this long. */
-    val postInterventionCooldownMs: Long = 20_000L,
+    val postInterventionCooldownMs: Long = 6_000L,
     /**
      * When the accessibility stream is unavailable, a frame that changes beyond the stability
      * threshold counts as a user interaction and restarts the hesitation window. Without this the
@@ -89,11 +89,24 @@ data class VlmConfig(
     /** Layers offloaded to the Vulkan backend; 99 == all. */
     val gpuLayers: Int = 99,
     /** Square edge length the frame is rescaled to before vision encoding. */
-    val imageSize: Int = 448,
-    /** Hard cap on generated tokens; the response is a small JSON object. */
-    val maxOutputTokens: Int = 96,
-    /** Abandon inference that exceeds this wall-clock budget. */
-    val inferenceTimeoutMs: Long = 12_000L,
+    val imageSize: Int = 384,
+    /**
+     * Hard cap on generated tokens.
+     *
+     * The answer itself is a small JSON object, but a chat model may still spend a handful of
+     * tokens clearing its reasoning block before the first content token. 96 was small enough that
+     * the budget could end the frame before `{` was ever emitted, which surfaced as an empty
+     * answer rather than as an obviously truncated one.
+     */
+    val maxOutputTokens: Int = 384,
+    /**
+     * Abandon inference that exceeds this wall-clock budget.
+     *
+     * Encoding a screenshot takes several seconds on a phone CPU before the first output token, so
+     * a 12 s budget measured almost entirely the image pass and reported "no answer" for frames
+     * that were still making progress.
+     */
+    val inferenceTimeoutMs: Long = 30_000L,
     /** Deterministic decoding: same screen, same answer. */
     val temperature: Float = 0.2f,
 ) {
