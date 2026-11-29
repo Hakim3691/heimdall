@@ -74,11 +74,18 @@ object ScreenFrameConverter {
         return RgbImage(outWidth, outHeight, pixels)
     }
 
-    /** Centre-crops/pads [source] to a square and resamples to [target] x [target] for the VLM. */
-    fun toSquare(source: RgbImage, target: Int): RgbImage {
+    /**
+     * Crops [source] to a square and resamples it to [target] x [target] for the VLM.
+     *
+     * [verticalBias] picks which part of a tall screen survives the crop: 0 keeps the top, 1 the
+     * bottom. The default is below centre because a phone screen puts the thing worth explaining —
+     * a dialog, a primary button, a form field and its error — in the lower half, and a centre crop
+     * of a 2.2:1 screen discarded exactly that region.
+     */
+    fun toSquare(source: RgbImage, target: Int, verticalBias: Float = 0.5f): RgbImage {
         val side = minOf(source.width, source.height)
         val offsetX = (source.width - side) / 2
-        val offsetY = (source.height - side) / 2
+        val offsetY = ((source.height - side) * verticalBias.coerceIn(0f, 1f)).toInt()
         val out = IntArray(target * target)
         for (y in 0 until target) {
             val sy = offsetY + y * side / target

@@ -33,6 +33,22 @@ class SessionStats {
     var lastVerdict: String = "none"
         private set
 
+    /**
+     * Last raw model text, trimmed onto one line.
+     *
+     * The gated verdict says only that an answer was dropped; this says *what* the model actually
+     * produced, which is the difference between "the model chose silence" and "the model never
+     * emitted JSON". Without it every such session reads identically in a user report.
+     */
+    @Volatile
+    var lastRawOutput: String = "none"
+        private set
+
+    /** Wall-clock time the last completed inference took, 0 when none completed. */
+    @Volatile
+    var lastInferenceMs: Long = 0L
+        private set
+
     val frames: Long get() = frameCounter.get()
     val gatePasses: Long get() = gatePassCounter.get()
     val inferences: Long get() = inferenceCounter.get()
@@ -62,6 +78,19 @@ class SessionStats {
 
     fun onInferenceStarted() = inferenceCounter.incrementAndGet()
 
+    /** Records what the engine returned, before the schema gate decides what to do with it. */
+    fun onInferenceFinished(raw: String, latencyMs: Long) {
+        val oneLine = raw.replace('\n', ' ').replace('\r', ' ').trim()
+        lastRawOutput = oneLine.take(RAW_OUTPUT_LIMIT).ifEmpty { "<empty>" }
+        lastInferenceMs = latencyMs
+    }
+
+    /** Records that a frame produced no answer at all (timeout, cancellation or engine failure). */
+    fun onInferenceAbandoned(reason: String) {
+        lastRawOutput = "<abandoned: $reason>"
+        lastInferenceMs = 0L
+    }
+
     fun onInterventionRendered() = interventionCounter.incrementAndGet()
 
     /** Stores the last gate verdict: an intervention text, or the reason the answer was dropped. */
@@ -77,10 +106,18 @@ class SessionStats {
         engineStatus = "not started"
         lastGate = "no frame evaluated yet"
         lastVerdict = "none"
+        lastRawOutput = "none"
+        lastInferenceMs = 0L
     }
 
     fun describe(): String =
         "frames=$frames gatePasses=$gatePasses inferences=$inferences " +
             "interventions=$interventions engine=$engineStatus " +
-            "lastGate=\"$lastGate\" lastVerdict=\"$lastVerdict\""
+            "lastGate=\"$lastGate\" lastVerdict=\"$lastVerdict\" " +
+            "inferenceMs=$lastInferenceMs raw=\"$lastRawOutput\""
+
+    private companion object {
+        /** Enough of an answer to recognise the failure mode, short enough for one log line. */
+        const val RAW_OUTPUT_LIMIT = 240
+    }
 }
