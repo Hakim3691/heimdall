@@ -72,6 +72,7 @@ object VlmRuntime {
                     width = PROBE_EDGE,
                     height = PROBE_EDGE,
                     prompt = "Answer with one word.",
+                    prefill = "",
                     maxTokens = 1,
                     temperature = 0f,
                 )
