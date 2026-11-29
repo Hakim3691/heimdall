@@ -42,6 +42,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -160,8 +161,16 @@ class HeimdallCaptureService : Service() {
         mediaProjection.registerCallback(projectionCallback, mainHandler)
 
         val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.coerceAtLeast(1)
-        val height = metrics.heightPixels.coerceAtLeast(1)
+        // Mirror at the size the pipeline actually consumes. The compositor scales the mirror in
+        // hardware and one small buffer is queued per frame, instead of a 1440x3216 RGBA frame
+        // (~18 MB) being produced, copied and then thrown away by the converter's nearest-neighbour
+        // downscale. The analysis edge is the same one the cascade and the VLM are fed from.
+        val analysisEdge = graph.config.capture.analysisMaxEdgePx
+        val screenWidth = metrics.widthPixels.coerceAtLeast(1)
+        val screenHeight = metrics.heightPixels.coerceAtLeast(1)
+        val scale = minOf(1f, analysisEdge.toFloat() / maxOf(screenWidth, screenHeight))
+        val width = (screenWidth * scale).toInt().coerceAtLeast(1)
+        val height = (screenHeight * scale).toInt().coerceAtLeast(1)
         val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         imageReader = reader
 
@@ -207,7 +216,11 @@ class HeimdallCaptureService : Service() {
         }
 
         captureJob = serviceScope.launch { captureLoop() }
-        graph.log.info(TAG, "capture started ${width}x$height (engine loading in background)")
+        graph.log.info(
+            TAG,
+            "capture started ${width}x$height mirroring ${screenWidth}x$screenHeight " +
+                "(engine loading in background)",
+        )
     }
 
     // ---- pipeline --------------------------------------------------------------------------
@@ -273,24 +286,46 @@ class HeimdallCaptureService : Service() {
             }
             return
         }
-        val square = ScreenFrameConverter.toSquare(analysis, vlmConfig.imageSize)
-        val request = VlmRequest(image = square, prompt = PromptBuilder.build(graph.config.overlay))
+        val square = ScreenFrameConverter.toSquare(
+            analysis,
+            vlmConfig.imageSize,
+            CAPTURE_CROP_VERTICAL_BIAS,
+        )
+        val request = VlmRequest(
+            image = square,
+            prompt = PromptBuilder.chat(graph.config.overlay),
+        )
 
         graph.session.onInferenceStarted()
+        // The decode is a blocking JNI call, so a plain withTimeout would only return once the
+        // native work finished anyway. Running it in its own job lets the timeout be real: the job
+        // is abandoned, the native token loop is asked to stop, and the capture loop moves on.
+        val pending = serviceScope.async { currentEngine.evaluate(request) }
         val response = try {
-            withTimeoutOrNull(vlmConfig.inferenceTimeoutMs) { currentEngine.evaluate(request) }
+            withTimeoutOrNull(vlmConfig.inferenceTimeoutMs) { pending.await() }
         } catch (cancelled: CancellationException) {
+            pending.cancel()
             throw cancelled
         } catch (failure: VlmException) {
             graph.log.error(TAG, "inference failed", failure)
-            null
+            pending.cancel()
+            graph.governor.onInferenceConsumed()
+            graph.session.onInferenceAbandoned("engine error: ${failure.message}")
+            return
         }
 
         graph.governor.onInferenceConsumed()
         if (response == null) {
-            graph.log.warn(TAG, "inference abandoned (timeout or engine error)")
+            (currentEngine as? NativeVlmEngine)?.cancelInFlight()
+            pending.cancel()
+            graph.session.onInferenceAbandoned("no answer within ${vlmConfig.inferenceTimeoutMs} ms")
+            graph.log.warn(
+                TAG,
+                "inference abandoned after ${vlmConfig.inferenceTimeoutMs}ms; native decode asked to stop",
+            )
             return
         }
+        graph.session.onInferenceFinished(response.text, response.latencyMs)
 
         when (val outcome = gate.gate(response.text)) {
             is VlmOutcome.Intervene -> {
@@ -300,15 +335,27 @@ class HeimdallCaptureService : Service() {
                 if (shown) {
                     graph.cascade.onInterventionRendered()
                     graph.session.onInterventionRendered()
+                    graph.log.info(
+                        TAG,
+                        "intervention shown in ${response.latencyMs}ms (${response.backend})",
+                    )
+                } else {
+                    // The verdict and the counter used to disagree silently: a refused window left
+                    // "hints 0" with no trace of an intervention ever having been produced.
+                    graph.log.warn(
+                        TAG,
+                        "intervention not drawn: the overlay window refused it after " +
+                            "${response.latencyMs}ms (permission revoked, or another window is on top)",
+                    )
                 }
-                graph.log.info(
-                    TAG,
-                    "intervention shown in ${response.latencyMs}ms (${response.backend})",
-                )
             }
 
             is VlmOutcome.Silent -> {
-                val verdict = "silent: ${outcome.reason}${outcome.detail?.let { " - $it" }.orEmpty()}"
+                // The gate reason alone hid frames where the model said something unexpected. What
+                // it actually said is the one fact a screenshot of the live line has to carry.
+                val said = response.text.replace('\n', ' ').trim().take(SAID_LIMIT)
+                val verdict = "silent: ${outcome.reason}${outcome.detail?.let { " - $it" }.orEmpty()}" +
+                    " | model said: ${said.ifEmpty { "<nothing>" }}"
                 graph.session.onVerdict(verdict)
                 // The first silent answer is usually the whole story of a session; make it visible.
                 if (graph.session.inferences == 1L) {
@@ -456,6 +503,15 @@ class HeimdallCaptureService : Service() {
     companion object {
         private const val TAG = "HeimdallCapture"
         private const val CHANNEL_ID = "ambient_capture"
+
+        /**
+         * Which part of the tall analysis frame is cropped for the VLM: 0.72 keeps the lower part,
+         * where dialogs, primary buttons and form errors live on a phone screen.
+         */
+        private const val CAPTURE_CROP_VERTICAL_BIAS = 0.72f
+
+        /** Enough of the model's answer to recognise a refusal without flooding the live line. */
+        private const val SAID_LIMIT = 160
 
         const val ACTION_START = "com.heimdall.action.START_CAPTURE"
         const val ACTION_STOP = "com.heimdall.action.STOP_CAPTURE"
