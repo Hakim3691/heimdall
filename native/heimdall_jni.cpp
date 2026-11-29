@@ -18,6 +18,7 @@
 
 #include <android/log.h>
 #include <unistd.h>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -57,6 +58,10 @@ struct RuntimeState {
 
 RuntimeState g_state;
 std::mutex g_mutex;
+// Set by nativeCancel() from any thread to end the token loop of a running evaluation. It is an
+// atomic on purpose: the evaluating thread holds g_mutex for the whole frame, so a lock-based
+// cancel could only be observed after the work it is meant to stop had already finished.
+std::atomic<bool> g_cancel{false};
 // Last load/init failure, surfaced to Kotlin so onboarding can explain a refused pair instead of
 // only logging it. Cleared at the start of every init.
 std::string g_last_error;
@@ -347,8 +352,11 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeEvaluate(
         JNIEnv * env, jobject /* thiz */,
         jintArray argb, jint width, jint height,
-        jstring prompt, jint maxTokens, jfloat temperature) {
+        jstring prompt, jstring prefill, jint maxTokens, jfloat temperature) {
     std::lock_guard<std::mutex> guard(g_mutex);
+    // A cancellation can only be meant for the frame that was running when it was requested, so
+    // the flag is cleared as soon as this frame owns the runtime.
+    g_cancel.store(false);
 
     const std::string silent = R"({"intervene": false})";
     if (g_state.model == nullptr || g_state.vision == nullptr) {
@@ -372,6 +380,15 @@ Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeEvaluate(
     }
     const std::string promptStr(promptChars);
     env->ReleaseStringUTFChars(prompt, promptChars);
+
+    // The assistant turn may already be opened with the start of the JSON object. Seeding the
+    // output with it keeps the returned text a complete object for the Kotlin schema gate, and it
+    // is what stops a chat model from opening a reasoning block first: it is already mid-answer.
+    std::string prefillStr;
+    if (const char * prefillChars = env->GetStringUTFChars(prefill, nullptr)) {
+        prefillStr.assign(prefillChars);
+        env->ReleaseStringUTFChars(prefill, prefillChars);
+    }
 
     // --- fresh decode context per frame -------------------------------------------------------
     llama_context_params ctxParams = llama_context_default_params();
@@ -398,8 +415,19 @@ Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeEvaluate(
         return env->NewStringUTF(silent.c_str());
     }
 
-    // The prompt must contain exactly one media marker for the single image we pass.
-    std::string fullPrompt = std::string(mtmd_default_marker()) + "\n" + promptStr;
+    // The caller writes a ChatML conversation with a %IMAGE% placeholder where the picture goes;
+    // mtmd needs the model's own media marker at that exact position (a marker ahead of the system
+    // turn, as this used to prepend it, is not how the chat template was trained).
+    const std::string marker = mtmd_default_marker();
+    const std::string placeholder = "%IMAGE%";
+    std::string fullPrompt = promptStr;
+    const size_t markerAt = fullPrompt.find(placeholder);
+    if (markerAt != std::string::npos) {
+        fullPrompt.replace(markerAt, placeholder.size(), marker);
+    } else {
+        fullPrompt = marker + "\n" + fullPrompt;
+    }
+    fullPrompt += prefillStr;
 
     mtmd_input_text inputText{};
     inputText.text = fullPrompt.c_str();
@@ -444,10 +472,16 @@ Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeEvaluate(
     }
 
     llama_batch_ext * batch = llama_batch_ext_init(ctx);
-    std::string output;
+    std::string output = prefillStr;
     output.reserve(512);
 
     for (int generated = 0; generated < maxTokens; ++generated) {
+        // Cooperative cancellation: the Kotlin side abandons a frame that overruns its budget, and
+        // this is the point where that decision can actually free the CPU.
+        if (g_cancel.load()) {
+            LOGW("evaluate: cancelled after %d tokens", generated);
+            break;
+        }
         const llama_token token = llama_sampler_sample(sampler, ctx, -1);
         llama_sampler_accept(sampler, token);
         if (llama_vocab_is_eog(vocab, token)) {
@@ -475,6 +509,13 @@ Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeEvaluate(
         return env->NewStringUTF(silent.c_str());
     }
     return env->NewStringUTF(output.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_heimdall_engine_vlm_NativeVlmBridge_nativeCancel(
+        JNIEnv * /* env */, jobject /* thiz */) {
+    // No g_mutex here: the thread that would need the lock is the one doing the work.
+    g_cancel.store(true);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
