@@ -104,6 +104,7 @@ class NativeVlmEngine(
                 width = request.image.width,
                 height = request.image.height,
                 prompt = request.prompt,
+                prefill = request.prefill,
                 maxTokens = config.maxOutputTokens,
                 temperature = config.temperature,
             )
@@ -116,6 +117,17 @@ class NativeVlmEngine(
             log.warn(TAG, "inference exceeded budget: ${elapsed}ms")
         }
         RawVlmResponse(text = text, latencyMs = elapsed, backend = backendDescription)
+    }
+
+    /**
+     * Stops the running evaluation at its next token. Safe from any thread, including the one that
+     * is waiting for the timeout to fire.
+     */
+    fun cancelInFlight() {
+        if (NativeVlmBridge.ensureLoaded(log)) {
+            runCatching { NativeVlmBridge.nativeCancel() }
+                .onFailure { log.warn(TAG, "nativeCancel threw", it) }
+        }
     }
 
     override fun close() {

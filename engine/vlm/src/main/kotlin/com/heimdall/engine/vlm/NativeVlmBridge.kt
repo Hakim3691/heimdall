@@ -53,15 +53,30 @@ internal object NativeVlmBridge {
         gpuLayers: Int,
     ): Boolean
 
-    /** Runs one frame (ARGB ints) and returns the raw model text. */
+    /**
+     * Runs one frame (ARGB ints) and returns the raw model text.
+     *
+     * [prompt] is the ChatML turn text with a `%IMAGE%` placeholder for the media marker; [prefill]
+     * is the text the assistant turn already contains, and it is prepended to the returned string.
+     */
     external fun nativeEvaluate(
         argb: IntArray,
         width: Int,
         height: Int,
         prompt: String,
+        prefill: String,
         maxTokens: Int,
         temperature: Float,
     ): String
+
+    /**
+     * Asks a running [nativeEvaluate] to stop at its next token.
+     *
+     * The decode is a blocking JNI call, so cancelling the coroutine that made it would leave the
+     * worker busy and the KV cache held. This is deliberately lock-free on the native side: the
+     * evaluating thread owns the runtime mutex for the whole frame.
+     */
+    external fun nativeCancel()
 
     /** e.g. "vulkan", "cpu", or "unloaded". */
     external fun nativeBackend(): String
