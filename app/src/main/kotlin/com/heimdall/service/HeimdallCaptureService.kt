@@ -31,7 +31,9 @@ import com.heimdall.engine.vlm.PromptBuilder
 import com.heimdall.engine.vlm.VlmEngine
 import com.heimdall.engine.vlm.VlmException
 import com.heimdall.engine.vlm.VlmRequest
+import com.heimdall.model.Anchor
 import com.heimdall.model.GateResult
+import com.heimdall.model.Intervention
 import com.heimdall.model.OverlayPolicy
 import com.heimdall.model.RgbImage
 import com.heimdall.model.VlmConfig
@@ -83,6 +85,9 @@ class HeimdallCaptureService : Service() {
     private var engineWaitLogged = false
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var powerManager: PowerManager? = null
+
+    /** TEMP TEST BYPASS: keeps the ignored-thermal-pause warning to one line per session. */
+    private var thermalPauseBypassLogged = false
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -190,6 +195,8 @@ class HeimdallCaptureService : Service() {
         // Accessibility is optional: when its service is not connected, the cascade derives
         // interactions from frame changes instead of silently never leaving the hesitation gate.
         graph.cascade.interactionEventsAvailable = HeimdallAccessibilityService.connected
+        // TEMP TEST BYPASS: force the cascade open as soon as capture starts.
+        graph.cascade.bypassGates = TEMP_TEST_BYPASS_PIPELINE
 
         gyro = GyroMonitor(this, graph.cascade, graph.log).also { it.start() }
         registerThermalListener()
@@ -230,7 +237,16 @@ class HeimdallCaptureService : Service() {
         val vlmConfig = graph.config.vlm
         while (currentCoroutineContext().isActive) {
             delay(captureConfig.captureIntervalMs)
-            if (graph.governor.isExecutionPaused) continue
+            // TEMP TEST BYPASS: start — the pause/duty checks below are skipped while testing.
+            if (graph.governor.isExecutionPaused && !TEMP_TEST_BYPASS_PIPELINE) continue
+            if (graph.governor.isExecutionPaused && !thermalPauseBypassLogged) {
+                thermalPauseBypassLogged = true
+                graph.log.warn(
+                    TAG,
+                    "thermal pause ignored by the test bypass: ${graph.thermalSummary()}",
+                )
+            }
+            // TEMP TEST BYPASS: end
 
             val image = acquireFrame() ?: continue
             val analysis = try {
@@ -253,10 +269,12 @@ class HeimdallCaptureService : Service() {
             if (graph.session.gatePasses == 1L) {
                 graph.log.info(TAG, "cascade opened for the first time: handheld, hesitating and frame-stable")
             }
-            if (!graph.governor.canRunNow()) {
+            // TEMP TEST BYPASS: start — no duty-cycle spacing between test runs.
+            if (!TEMP_TEST_BYPASS_PIPELINE && !graph.governor.canRunNow()) {
                 graph.log.debug(TAG, "frame held back by the thermal governor")
                 continue
             }
+            // TEMP TEST BYPASS: end
 
             evaluateFrame(analysis, vlmConfig)
         }
@@ -363,6 +381,27 @@ class HeimdallCaptureService : Service() {
                 } else {
                     graph.log.debug(TAG, verdict)
                 }
+
+                // TEMP TEST BYPASS: start — render a fixed pill so OverlayWindowController is
+                // exercised even when the model's answer does not pass the schema gate.
+                if (TEMP_TEST_BYPASS_FORCE_OVERLAY) {
+                    val testSpec = OverlayPolicy.specFor(
+                        Intervention(text = TEST_OVERLAY_TEXT, confidence = 1f, anchor = Anchor.BOTTOM),
+                        graph.config.overlay,
+                    )
+                    val testShown = withContext(Dispatchers.Main) { graph.overlay.show(testSpec) }
+                    if (testShown) {
+                        graph.session.onInterventionRendered()
+                        graph.log.info(TAG, "overlay test bypass: pill shown for the silent answer")
+                    } else {
+                        graph.log.warn(
+                            TAG,
+                            "overlay test bypass: the window refused the pill " +
+                                "(overlay permission revoked, or another window is on top)",
+                        )
+                    }
+                }
+                // TEMP TEST BYPASS: end
             }
         }
     }
@@ -512,6 +551,18 @@ class HeimdallCaptureService : Service() {
 
         /** Enough of the model's answer to recognise a refusal without flooding the live line. */
         private const val SAID_LIMIT = 160
+
+        /**
+         * TEMP TEST BYPASS: flip this (and [TEMP_TEST_BYPASS_FORCE_OVERLAY]) to false, or delete the
+         * marked blocks, to restore the real cascade, thermal and overlay gates.
+         */
+        private const val TEMP_TEST_BYPASS_PIPELINE = true
+
+        /** TEMP TEST BYPASS: show a fixed pill after every silent answer, bypassing the schema gate. */
+        private const val TEMP_TEST_BYPASS_FORCE_OVERLAY = true
+
+        /** TEMP TEST BYPASS: the text rendered by the forced pill. */
+        private const val TEST_OVERLAY_TEXT = "Overlay bypass active"
 
         const val ACTION_START = "com.heimdall.action.START_CAPTURE"
         const val ACTION_STOP = "com.heimdall.action.STOP_CAPTURE"
