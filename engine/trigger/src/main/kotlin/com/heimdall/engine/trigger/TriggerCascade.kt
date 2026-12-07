@@ -44,6 +44,13 @@ class TriggerCascade(
     @Volatile
     var interactionEventsAvailable: Boolean = true
 
+    /**
+     * TEMP TEST BYPASS: opens the cascade for overlay testing. Default false, so tests/CI are
+     * unaffected. Set back to false (or delete this property) to restore the real cascade.
+     */
+    @Volatile
+    var bypassGates: Boolean = false
+
     fun onMagnitude(magnitude: Float) = motion.onMagnitude(magnitude)
 
     fun onInteraction() = hesitation.onInteraction(clock.nowMs())
@@ -85,6 +92,9 @@ class TriggerCascade(
      * never arms the expensive stages.
      */
     fun evaluate(): GateResult {
+        // TEMP TEST BYPASS: start — every frame counts as handheld, hesitating and stable.
+        if (bypassGates) return GateResult.Passed
+        // TEMP TEST BYPASS: end
         val now = clock.nowMs()
         if (now < cooldownUntilMs) {
             return GateResult.Blocked(BlockReason.COOLDOWN, cooldownRemainingMs = cooldownUntilMs - now)
